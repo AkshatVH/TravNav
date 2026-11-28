@@ -45,7 +45,7 @@ def make_textures(outdir, seed):
     save(shade((0.55, 0.32, 0.29), 0.04, rng, grain=0.012), os.path.join(outdir, "wall.png"))
 
     streak = fbm(rng, octaves=((2, 0.4), (8, 0.3), (32, 0.3)), aspect=(1, 8))
-    save(shade((0.60, 0.46, 0.31), 0.10, rng, grain=0.02, noise=streak),
+    save(shade((0.22, 0.16, 0.09), 0.06, rng, grain=0.02, noise=streak),
          os.path.join(outdir, "cardboard.png"))
 
     x = np.linspace(0, 1, TEX)[None, :].repeat(TEX, axis=0)
@@ -53,6 +53,7 @@ def make_textures(outdir, seed):
     grain = np.sin((x * 38 + warp * 9) * np.pi) * 0.5 + 0.5
     wood = np.ones((TEX, TEX, 3)) * np.array((0.42, 0.30, 0.19))
     wood = wood * (0.78 + 0.34 * grain[..., None]) + rng.normal(0, 0.012, (TEX, TEX, 3))
+    wood = wood * 0.45
     save(np.clip(wood, 0, 1), os.path.join(outdir, "wood.png"))
 
     save(shade((0.52, 0.30, 0.19), 0.07, rng, grain=0.01), os.path.join(outdir, "plastic.png"))

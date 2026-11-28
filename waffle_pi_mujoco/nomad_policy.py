@@ -5,7 +5,7 @@ import torch
 from PIL import Image
 from torchvision import transforms
 from diffusers.schedulers.scheduling_ddpm import DDPMScheduler
-from diffusion_policy.model.diffusion.conditional_unet1d import ConditionalUnet1D
+from diffusion_policy.diffusion_policy.model.diffusion.conditional_unet1d import ConditionalUnet1D
 from vint_train.models.nomad.nomad import NoMaD, DenseNetwork
 from vint_train.models.nomad.nomad_vint import NoMaD_ViNT, replace_bn_with_gn
 
@@ -37,8 +37,8 @@ class NoMaDPolicy:
         mha_ff_factor=4,
     ):
         self.device = torch.device(
-            device or ("cuda" if torch.cuda.is_available() else "cpu")
-            # device = "cpu"
+            # device or ("cuda" if torch.cuda.is_available() else "cpu")
+            device = "cpu"
         )
         self.context_size = context_size
         self.image_size = tuple(image_size)

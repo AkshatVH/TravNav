@@ -13,6 +13,8 @@ deployment/odometries/**
 *.gif
 *.zip
 *.pkl
+*.npy
+*.txt
 
 deployment/model_weights/*
 deployment/topomaps/*
