@@ -4,11 +4,13 @@ import cv2
 import numpy as np
 import rclpy
 from geometry_msgs.msg import Twist, TwistStamped
+from nav_msgs.msg import Odometry
 from PIL import Image
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
+from sensor_msgs.msg import CompressedImage
 from sensor_msgs.msg import Image as ImageMsg
 
 from travnav_policy import TravNavPolicy
@@ -18,8 +20,8 @@ MAX_W = 0.6
 RATE = 4
 EPS = 1e-8
 STALE_SECONDS = 1.0
+MIN_FORWARD = 0.02
 INSET_SIZE = 160
-INSET_PPM = 80
 
 CHANNELS = {'bgr8': 3, 'rgb8': 3, 'bgra8': 4, 'rgba8': 4, 'mono8': 1}
 CONVERT = {
@@ -65,6 +67,17 @@ def pd_controller(waypoint, max_v, max_w):
     return float(np.clip(v, 0.0, max_v)), float(np.clip(w, -max_w, max_w))
 
 
+def to_robot_frame(points, pose0, pose):
+    x0, y0, yaw0 = pose0
+    x, y, yaw = pose
+    c0, s0 = np.cos(yaw0), np.sin(yaw0)
+    wx = x0 + c0 * points[:, 0] - s0 * points[:, 1]
+    wy = y0 + s0 * points[:, 0] + c0 * points[:, 1]
+    dx, dy = wx - x, wy - y
+    c, s = np.cos(yaw), np.sin(yaw)
+    return np.stack([c * dx + s * dy, -s * dx + c * dy], axis=1)
+
+
 def project(points, width, height, cam_height, hfov_deg):
     f = (width / 2.0) / np.tan(np.radians(hfov_deg) / 2.0)
     out = []
@@ -89,19 +102,21 @@ def draw_overlay(frame, points, index, cam_height, hfov_deg):
         cv2.circle(img, p, 7 if i == index else 4, RED if i == index else GREEN, -1)
         prev = p
 
-    inset = np.full((INSET_SIZE, INSET_SIZE, 3), 30, dtype=np.uint8)
-    base = (INSET_SIZE // 2, INSET_SIZE - 1)
+    size = min(INSET_SIZE, h // 2, w // 2)
+    ppm = size / 2.0
+    inset = np.full((size, size, 3), 30, dtype=np.uint8)
+    base = (size // 2, size - 1)
     cv2.circle(inset, base, 4, (255, 255, 255), -1)
     prev = base
     for i, (x, y) in enumerate(points):
-        p = (int(base[0] - y * INSET_PPM), int(base[1] - x * INSET_PPM))
-        if not (0 <= p[0] < INSET_SIZE and 0 <= p[1] < INSET_SIZE):
+        p = (int(base[0] - y * ppm), int(base[1] - x * ppm))
+        if not (0 <= p[0] < size and 0 <= p[1] < size):
             break
         cv2.line(inset, prev, p, GREEN, 1)
         cv2.circle(inset, p, 4 if i == index else 2, RED if i == index else GREEN, -1)
         prev = p
-    region = img[:INSET_SIZE, :INSET_SIZE]
-    img[:INSET_SIZE, :INSET_SIZE] = cv2.addWeighted(region, 0.3, inset, 0.7, 0)
+    region = img[:size, :size]
+    img[:size, :size] = cv2.addWeighted(region, 0.3, inset, 0.7, 0)
     return img
 
 
@@ -115,6 +130,9 @@ class TravNavNode(Node):
         self.declare_parameter('waypoint', 2)
         self.declare_parameter('stamped', False)
         self.declare_parameter('image_topic', '/camera/image_raw')
+        self.declare_parameter('compressed', False)
+        self.declare_parameter('odom_topic', '/odom')
+        self.declare_parameter('infer_every', 1)
         self.declare_parameter('cmd_topic', '/cmd_vel')
         self.declare_parameter('trav_out', '')
         self.declare_parameter('max_v', MAX_V)
@@ -131,11 +149,12 @@ class TravNavNode(Node):
             raise RuntimeError('Set the ckpt parameter: -p ckpt:=/path/to/model.pth')
 
         # self.waypoint_index = int(p('waypoint'))
-        self.waypoint_index = 6
+        self.waypoint_index = 1
         self.stamped = bool(p('stamped'))
         self.trav_out = p('trav_out')
         self.max_v = float(p('max_v'))
         self.max_w = float(p('max_w'))
+        self.infer_every = max(1, int(p('infer_every')))
         self.overlay_on = bool(p('overlay'))
         self.show = bool(p('show'))
         self.cam_height = float(p('cam_height'))
@@ -144,6 +163,11 @@ class TravNavNode(Node):
         self.frame = None
         self.frame_time = 0.0
         self.writer = None
+        self.pose = None
+        self.plan = None
+        self.plan_pose = None
+        self.plan_age = 0
+        self.warned_odom = False
 
         self.policy = TravNavPolicy(
             ckpt,
@@ -155,8 +179,17 @@ class TravNavNode(Node):
         if p('goal'):
             self.policy.set_goal(np.array(Image.open(p('goal')).convert('RGB')))
 
+        if p('compressed'):
+            self.create_subscription(
+                CompressedImage, p('image_topic') + '/compressed',
+                self.on_compressed, qos_profile_sensor_data
+            )
+        else:
+            self.create_subscription(
+                ImageMsg, p('image_topic'), self.on_image, qos_profile_sensor_data
+            )
         self.create_subscription(
-            ImageMsg, p('image_topic'), self.on_image, qos_profile_sensor_data
+            Odometry, p('odom_topic'), self.on_odom, qos_profile_sensor_data
         )
         msg_type = TwistStamped if self.stamped else Twist
         self.pub = self.create_publisher(msg_type, p('cmd_topic'), 10)
@@ -170,6 +203,19 @@ class TravNavNode(Node):
             self.frame_time = time.monotonic()
         except KeyError:
             self.get_logger().error(f'Unsupported encoding: {msg.encoding}')
+
+    def on_compressed(self, msg):
+        bgr = cv2.imdecode(np.frombuffer(msg.data, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if bgr is None:
+            self.get_logger().error('Could not decode compressed image.')
+            return
+        self.frame = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        self.frame_time = time.monotonic()
+
+    def on_odom(self, msg):
+        q = msg.pose.pose.orientation
+        yaw = np.arctan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        self.pose = (msg.pose.pose.position.x, msg.pose.pose.position.y, float(yaw))
 
     def publish(self, v, w):
         if self.stamped:
@@ -212,33 +258,64 @@ class TravNavNode(Node):
             self.get_logger().warn('No fresh camera frame. Robot stopped.')
             return
 
+        if self.infer_every > 1 and self.pose is None and not self.warned_odom:
+            self.get_logger().warn('No odometry yet. The node infers at every step.')
+            self.warned_odom = True
+
         start = time.perf_counter()
         try:
             self.policy.push(frame)
-            actions = self.policy.infer()
         except Exception as e:
             self.publish(0.0, 0.0)
-            self.get_logger().error(f'Inference failed: {e}')
+            self.get_logger().error(f'Push failed: {e}')
             return
 
-        points = actions[0] * self.scale
-        waypoint = points[self.waypoint_index].copy()
-        v, w = pd_controller(waypoint, self.max_v, self.max_w)
+        points = None
+        index = self.waypoint_index
+        mode = 'follow'
+        if (
+            self.plan is not None
+            and self.plan_pose is not None
+            and self.pose is not None
+            and self.plan_age < self.infer_every
+        ):
+            rel = to_robot_frame(self.plan, self.plan_pose, self.pose)
+            index = min(self.waypoint_index + self.plan_age, len(rel) - 1)
+            if rel[index][0] >= MIN_FORWARD:
+                points = rel
+
+        if points is None:
+            mode = 'infer'
+            try:
+                actions = self.policy.infer()
+            except Exception as e:
+                self.publish(0.0, 0.0)
+                self.get_logger().error(f'Inference failed: {e}')
+                return
+            points = actions[0] * self.scale
+            index = self.waypoint_index
+            self.plan = points.copy()
+            self.plan_pose = self.pose
+            self.plan_age = 0
+        self.plan_age += 1
+
+        v, w = pd_controller(points[index].copy(), self.max_v, self.max_w)
         self.publish(v, w)
 
         if self.overlay_on or self.show:
-            img = draw_overlay(frame, points, self.waypoint_index, self.cam_height, self.hfov)
+            img = draw_overlay(frame, points, index, self.cam_height, self.hfov)
             if self.overlay_on:
                 self.publish_overlay(img)
             if self.show:
                 cv2.imshow('travnav', cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
                 cv2.waitKey(1)
-        self.write_trav(frame)
+        if mode == 'infer':
+            self.write_trav(frame)
 
         elapsed = time.perf_counter() - start
-        self.get_logger().info(f'v={v:.3f} w={w:.3f} infer={elapsed * 1000:.0f} ms')
+        self.get_logger().info(f'{mode} v={v:.3f} w={w:.3f} t={elapsed * 1000:.0f} ms')
         if elapsed > 1.0 / RATE:
-            self.get_logger().warn('infer() is slower than the 250 ms budget.')
+            self.get_logger().warn('One step is slower than the 250 ms budget.')
 
     def close(self):
         for _ in range(3):
