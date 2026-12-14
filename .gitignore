@@ -17,6 +17,8 @@ results/*
 *.npy
 *.ipynb
 
+!figures/*.png
+
 deployment/model_weights/*
 deployment/topomaps/*
 deployment/src/ros2_ws/build/*
