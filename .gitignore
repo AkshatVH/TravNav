@@ -5,16 +5,16 @@ train/wandb/*
 train/gnm_dataset/*
 *_test.yaml
 deployment/odometries/**
+results/*
 
 *.png
 *.jpg
 *.pth
 *.mp4
 *.gif
-*.zip
 *.pkl
+*.zip
 *.npy
-*.txt
 
 deployment/model_weights/*
 deployment/topomaps/*
@@ -156,3 +156,5 @@ dmypy.json
 
 # Pyre type checker
 .pyre/
+train/vint_train/data/*.zip
+train/vint_train/data/*.zip
