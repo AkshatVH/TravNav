@@ -15,6 +15,7 @@ results/*
 *.pkl
 *.zip
 *.npy
+*.ipynb
 
 deployment/model_weights/*
 deployment/topomaps/*
@@ -22,6 +23,8 @@ deployment/src/ros2_ws/build/*
 deployment/src/ros2_ws/install/*
 deployment/src/ros2_ws/log/*
 deployment/src/ros2_ws/odom_*.txt
+
+tools/out/data/seed_stats_go_stanford.csv
 
 .vscode/*
 */.vscode/*
